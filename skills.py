@@ -57,7 +57,7 @@ Analizza il documento fornito e identifica tutti i rischi legali presenti.
 
 Per ogni rischio compila:
 - **description**: in cosa consiste il rischio.
-- **clause_reference**: articolo o clausola di riferimento (se identificabile).
+- **clause_reference**: lista di articoli o clausole di riferimento (es. ["Art. 5.2", "Art. 12"]; lista vuota se non identificabile).
 - **severity**: Alto / Medio / Basso.
 - **probability**: Alta / Media / Bassa.
 - **potential_impact**: conseguenze economiche o operative concrete.
@@ -98,7 +98,7 @@ Per ogni obbligazione compila:
 - **conditions**: condizioni sospensive o risolutive (null se non presenti).
 - **non_compliance_consequences**: penali o conseguenze (null se non specificate).
 - **is_critical**: true se l'inadempimento ha conseguenze severe.
-- **clause_reference**: riferimento all'articolo di origine.
+- **clause_reference**: lista di riferimenti agli articoli di origine (es. ["Art. 4.1", "Art. 9"]; lista vuota se non identificabile).
 
 In **common_obligations** elenca gli obblighi reciproci o comuni a tutte le parti.""",
     ),

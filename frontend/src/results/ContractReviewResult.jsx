@@ -59,7 +59,9 @@ export default function ContractReviewResult({ data }) {
           {data.critical_clauses.map((c, i) => (
             <div key={i} className="critical-clause-item">
               <div className="critical-clause-header">
-                <span className="clause-ref">{c.clause_reference}</span>
+                {(c.clause_reference ?? []).map((ref, j) => (
+                  <span key={j} className="clause-ref">{ref}</span>
+                ))}
                 <RiskBadge level={c.risk_level} />
               </div>
               <p className="critical-clause-desc">{c.description}</p>

@@ -2,13 +2,15 @@ const API_BASE = '/api'
 
 async function handleResponse(res) {
   if (!res.ok) {
-    let detail = `HTTP ${res.status}`
+    // Read the body exactly once as text, then try to parse as JSON.
+    // Calling res.json() + res.text() sequentially would throw
+    // "body stream already read" if res.json() fails.
+    const text = await res.text()
+    let detail = text || `HTTP ${res.status}`
     try {
-      const body = await res.json()
-      detail = body.detail || JSON.stringify(body)
-    } catch {
-      detail = await res.text()
-    }
+      const body = JSON.parse(text)
+      detail = body.detail || text
+    } catch { /* non-JSON body: use raw text as-is */ }
     throw new Error(detail)
   }
   return res.json()

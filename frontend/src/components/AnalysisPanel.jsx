@@ -15,10 +15,48 @@ const SKILL_ICONS = {
   gdpr_compliance: '🔒',
 }
 
+// Provider display config
+const PROVIDER_CONFIG = {
+  anthropic: {
+    label: 'Anthropic',
+    icon: '🟠',
+    cls: 'provider-group--anthropic',
+    hint: null,
+  },
+  ollama: {
+    label: 'Ollama — locale',
+    icon: '🦙',
+    cls: 'provider-group--ollama',
+    hint: 'Richiede Ollama in esecuzione localmente (ollama serve)',
+  },
+  openai: {
+    label: 'OpenAI',
+    icon: '⚫',
+    cls: 'provider-group--openai',
+    hint: 'Richiede OPENAI_API_KEY nel file .env',
+  },
+  groq: {
+    label: 'Groq',
+    icon: '⚡',
+    cls: 'provider-group--groq',
+    hint: 'Richiede GROQ_API_KEY nel file .env',
+  },
+}
+
 const MODEL_BADGES = {
-  'claude-opus-4-6': { label: 'Opus', color: 'badge--purple' },
-  'claude-sonnet-4-6': { label: 'Sonnet', color: 'badge--blue' },
-  'claude-haiku-4-5': { label: 'Haiku', color: 'badge--green' },
+  'claude-opus-4-6':   { label: 'Opus',   color: 'badge--purple' },
+  'claude-sonnet-4-6': { label: 'Sonnet', color: 'badge--blue'   },
+  'claude-haiku-4-5':  { label: 'Haiku',  color: 'badge--green'  },
+}
+
+/** Group a flat models array into { [provider]: models[] } preserving insertion order. */
+function groupByProvider(models) {
+  const groups = {}
+  for (const m of models) {
+    if (!groups[m.provider]) groups[m.provider] = []
+    groups[m.provider].push(m)
+  }
+  return groups
 }
 
 export default function AnalysisPanel({
@@ -31,20 +69,20 @@ export default function AnalysisPanel({
   onModelChange,
   isAnalyzing,
   isLoadingSaved,
-  availableAnalyses,   // { [skillId]: { analyzed_at, model_name, ... } }
-  hasSavedResult,      // bool: current skill+file has a saved result
+  availableAnalyses,
+  hasSavedResult,
   onAnalyze,
 }) {
   const canAnalyze = selectedFile && selectedSkillId && !isAnalyzing && !isLoadingSaved
   const analyzedCount = Object.keys(availableAnalyses).length
+  const modelGroups = groupByProvider(models)
 
   return (
     <div className="analysis-panel">
-      {/* Selected file info */}
+
+      {/* ── Selected file ── */}
       <div className="panel-section">
-        <div className="panel-title">
-          <span>📄</span> Documento selezionato
-        </div>
+        <div className="panel-title"><span>📄</span> Documento selezionato</div>
         {selectedFile ? (
           <div className="selected-file-card">
             <span className="selected-file-icon">
@@ -64,17 +102,13 @@ export default function AnalysisPanel({
             </div>
           </div>
         ) : (
-          <div className="placeholder-hint">
-            Seleziona un documento dalla colonna sinistra
-          </div>
+          <div className="placeholder-hint">Seleziona un documento dalla colonna sinistra</div>
         )}
       </div>
 
-      {/* Skill selection */}
+      {/* ── Skill selection ── */}
       <div className="panel-section">
-        <div className="panel-title">
-          <span>🔍</span> Tipo di analisi
-        </div>
+        <div className="panel-title"><span>🔍</span> Tipo di analisi</div>
         <div className="skills-grid">
           {skills.map(skill => {
             const saved = availableAnalyses[skill.id]
@@ -91,42 +125,58 @@ export default function AnalysisPanel({
                     <span
                       className="skill-done-badge"
                       title={`Analizzato il ${formatDate(saved.analyzed_at)} con ${saved.model_name}`}
-                    >
-                      ✓
-                    </span>
+                    >✓</span>
                   )}
                 </div>
                 <div className="skill-card-name">{skill.name}</div>
                 <div className="skill-card-desc">{skill.description}</div>
-                {saved && (
-                  <div className="skill-card-date">{formatDate(saved.analyzed_at)}</div>
-                )}
+                {saved && <div className="skill-card-date">{formatDate(saved.analyzed_at)}</div>}
               </button>
             )
           })}
         </div>
       </div>
 
-      {/* Model selection + run */}
+      {/* ── Model + run ── */}
       <div className="panel-bottom">
         <div className="model-select-group">
-          <label className="model-label">Modello Claude</label>
-          <div className="model-options">
-            {models.map(model => {
-              const badge = MODEL_BADGES[model.id]
+          <label className="model-label">Modello</label>
+
+          <div className="provider-groups">
+            {Object.entries(modelGroups).map(([provider, providerModels]) => {
+              const cfg = PROVIDER_CONFIG[provider] || { label: provider, icon: '🤖', cls: '', hint: null }
               return (
-                <button
-                  key={model.id}
-                  className={`model-btn ${selectedModelId === model.id ? 'model-btn--selected' : ''}`}
-                  onClick={() => onModelChange(model.id)}
-                  title={model.description}
-                >
-                  {badge && <span className={`badge ${badge.color}`}>{badge.label}</span>}
-                  <span className="model-btn-name">{model.name}</span>
-                  {model.supports_thinking && (
-                    <span className="thinking-badge" title="Supporta il ragionamento adattivo">🧠</span>
-                  )}
-                </button>
+                <div key={provider} className={`provider-group ${cfg.cls}`}>
+                  <div className="provider-group-label">
+                    <span>{cfg.icon}</span>
+                    <span>{cfg.label}</span>
+                    {cfg.hint && (
+                      <span className="provider-hint" title={cfg.hint}>ℹ</span>
+                    )}
+                  </div>
+                  <div className="model-options">
+                    {providerModels.map(model => {
+                      const badge = MODEL_BADGES[model.id]
+                      return (
+                        <button
+                          key={model.id}
+                          className={`model-btn ${selectedModelId === model.id ? 'model-btn--selected' : ''}`}
+                          onClick={() => onModelChange(model.id)}
+                          title={model.description}
+                        >
+                          {badge
+                            ? <span className={`badge ${badge.color}`}>{badge.label}</span>
+                            : <span className="model-btn-dot" />
+                          }
+                          <span className="model-btn-name">{model.name}</span>
+                          {model.supports_thinking && (
+                            <span className="thinking-badge" title="Supporta il ragionamento adattivo">🧠</span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
               )
             })}
           </div>
@@ -139,20 +189,11 @@ export default function AnalysisPanel({
           title={hasSavedResult ? 'Esegui di nuovo questa analisi sovrascrivendo quella salvata' : ''}
         >
           {isAnalyzing ? (
-            <>
-              <span className="btn-spinner" />
-              Analisi in corso...
-            </>
+            <><span className="btn-spinner" /> Analisi in corso...</>
           ) : hasSavedResult ? (
-            <>
-              <span>🔄</span>
-              Riesegui analisi
-            </>
+            <><span>🔄</span> Riesegui analisi</>
           ) : (
-            <>
-              <span>⚡</span>
-              Avvia analisi
-            </>
+            <><span>⚡</span> Avvia analisi</>
           )}
         </button>
       </div>

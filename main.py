@@ -1,24 +1,3 @@
-"""
-Legal Document Analyzer — FastAPI application.
-
-Endpoints:
-  GET  /models                              → list available Claude models
-  GET  /skills                              → list available legal skills
-  POST /parse                               → upload .xlsx/.docx → structured text (no Claude)
-  POST /analyze                             → upload file + skill + model → structured JSON
-  POST /analyze/stream                      → upload file + skill + model → SSE text stream
-
-  File storage:
-  POST /files/upload                        → save file to disk, return file_id + metadata
-  GET  /files                               → list all stored files
-  DELETE /files/{file_id}                   → delete a stored file + its analyses
-
-  Analysis (persistent results):
-  POST /files/{file_id}/analyze             → run analysis, save + return result
-  GET  /files/{file_id}/analyses            → list saved analyses metadata for a file
-  GET  /files/{file_id}/analyses/{skill_id} → retrieve a specific saved analysis
-"""
-
 import json
 import os
 import uuid
@@ -26,11 +5,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-import anthropic
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+
+from providers import get_provider
+from providers.anthropic_provider import get_anthropic_client
 
 from document_parser import (
     SUPPORTED_EXTENSIONS,
@@ -50,40 +31,8 @@ UPLOADS_DIR = Path("uploads")
 ANALYSES_DIR = UPLOADS_DIR / "analyses"  # analyses/{file_id}/{skill_id}.json
 
 
-# ---------------------------------------------------------------------------
-# JSON Schema helper
-# ---------------------------------------------------------------------------
-
-def _make_strict_json_schema(schema: dict) -> dict:
-    """
-    Aggiunge `additionalProperties: false` a tutti gli oggetti nel JSON Schema
-    in modo ricorsivo. Richiesto dall'API Claude per gli structured outputs.
-    """
-    schema = dict(schema)
-
-    if schema.get("type") == "object" and "properties" in schema:
-        schema["additionalProperties"] = False
-        schema["properties"] = {
-            k: _make_strict_json_schema(v)
-            for k, v in schema["properties"].items()
-        }
-
-    for compound_key in ("anyOf", "oneOf", "allOf"):
-        if compound_key in schema:
-            schema[compound_key] = [
-                _make_strict_json_schema(s) for s in schema[compound_key]
-            ]
-
-    if "items" in schema:
-        schema["items"] = _make_strict_json_schema(schema["items"])
-
-    if "$defs" in schema:
-        schema["$defs"] = {
-            k: _make_strict_json_schema(v)
-            for k, v in schema["$defs"].items()
-        }
-
-    return schema
+# _make_strict_json_schema and get_anthropic_client have moved to
+# providers/anthropic_provider.py — imported above for the streaming endpoint.
 
 
 # ---------------------------------------------------------------------------
@@ -92,9 +41,18 @@ def _make_strict_json_schema(schema: dict) -> dict:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY environment variable is not set.")
+    import warnings
+    if not os.getenv("ANTHROPIC_API_KEY"):
+        warnings.warn(
+            "ANTHROPIC_API_KEY non impostata — i modelli Anthropic non saranno disponibili. "
+            "I modelli Ollama locali funzionano senza chiave API.",
+            stacklevel=1,
+        )
+    if not os.getenv("OPENAI_API_KEY"):
+        warnings.warn(
+            "OPENAI_API_KEY non impostata — i modelli OpenAI (GPT-5, o4-mini) non saranno disponibili.",
+            stacklevel=1,
+        )
     UPLOADS_DIR.mkdir(exist_ok=True)
     ANALYSES_DIR.mkdir(parents=True, exist_ok=True)
     yield
@@ -102,7 +60,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Legal Document Analyzer",
-    description="Analizza contratti in formato Excel (.xlsx) e Word (.docx) con skill legali di Claude.",
+    description="Analizza contratti in formato Excel (.xlsx) e Word (.docx) con skill legali di Claude attraversi modelli Anthropic, OpenAI e Ollama.",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -114,10 +72,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-def get_anthropic_client() -> anthropic.Anthropic:
-    return anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
 
 
 _SUPPORTED_EXT_LABEL = " / ".join(sorted(SUPPORTED_EXTENSIONS))
@@ -177,74 +131,16 @@ def _load_and_validate_contract(filename: str, file_bytes: bytes) -> tuple[str, 
 
 
 def _run_analysis(document_text: str, skill, model) -> dict:
-    """Execute Claude analysis and return the parsed result dict."""
-    client = get_anthropic_client()
+    """Delegate analysis to the appropriate provider and return parsed result + usage."""
+    provider = get_provider(model)
+    result = provider.run_analysis(document_text, skill, model)
+    return {"parsed": result.parsed, "usage": result.usage}
 
-    strict_schema = _make_strict_json_schema(skill.output_model.model_json_schema())
-
-    stream_kwargs: dict = dict(
-        model=model.id,
-        max_tokens=MAX_OUTPUT_TOKENS,
-        system=skill.system_prompt,
-        messages=[
-            {
-                "role": "user",
-                "content": (
-                    f"Analizza il seguente contratto:\n\n"
-                    f"---\n{document_text}\n---"
-                ),
-            }
-        ],
-        output_config={"format": {"type": "json_schema", "schema": strict_schema}},
-    )
-
-    thinking = model.thinking_config()
-    if thinking:
-        stream_kwargs["thinking"] = thinking
-
-    try:
-        with client.messages.stream(**stream_kwargs) as stream:
-            final_message = stream.get_final_message()
-    except anthropic.BadRequestError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Errore nella richiesta a Claude: {exc.message}",
-        ) from exc
-
-    text_block = next(
-        (b for b in final_message.content if b.type == "text"), None
-    )
-    if text_block is None:
-        raise HTTPException(
-            status_code=500,
-            detail="Claude non ha prodotto output testuale. Riprova.",
-        )
-
-    try:
-        parsed = skill.output_model.model_validate_json(text_block.text)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"L'output di Claude non corrisponde allo schema atteso: {exc}",
-        ) from exc
-
-    return {
-        "parsed": parsed,
-        "usage": {
-            "input_tokens": final_message.usage.input_tokens,
-            "output_tokens": final_message.usage.output_tokens,
-        },
-    }
-
-
-# ---------------------------------------------------------------------------
-# POST /parse  — parsing only, NO Claude API call
-# ---------------------------------------------------------------------------
 
 @app.post(
     "/parse",
-    summary="Estrai testo strutturato da un contratto (senza analisi Claude)",
-    response_description="Testo estratto e metadati del documento, senza chiamare Claude.",
+    summary="Estrai testo strutturato da un contratto",
+    response_description="Testo estratto e metadati del documento.",
 )
 async def parse_document(
     file: UploadFile = File(
@@ -305,7 +201,7 @@ async def parse_document(
 
 
 # ---------------------------------------------------------------------------
-# GET /models
+# GET /models & /skills
 # ---------------------------------------------------------------------------
 
 @app.get(
@@ -314,11 +210,6 @@ async def parse_document(
 )
 def get_models():
     return {"models": list_models(), "default": DEFAULT_MODEL_ID}
-
-
-# ---------------------------------------------------------------------------
-# GET /skills
-# ---------------------------------------------------------------------------
 
 @app.get(
     "/skills",
@@ -381,7 +272,7 @@ async def analyze_document(
 
 @app.post(
     "/analyze/stream",
-    summary="Analizza un contratto (streaming testuale SSE)",
+    summary="Analizza un contratto (con streaming testuale SSE)",
 )
 async def analyze_document_stream(
     file: UploadFile = File(...),
@@ -395,6 +286,15 @@ async def analyze_document_stream(
     model = get_model(model_id)
     if model is None:
         raise HTTPException(status_code=400, detail=f"Modello '{model_id}' non disponibile.")
+
+    if model.provider != "anthropic":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Lo streaming testuale è supportato solo per i modelli Anthropic. "
+                f"Il modello selezionato '{model.name}' usa il provider '{model.provider}'."
+            ),
+        )
 
     file_bytes = await file.read()
     document_text, _ = _load_and_validate_contract(file.filename or "", file_bytes)
